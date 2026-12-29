@@ -656,6 +656,7 @@ const LOCAL_URL   = 'http://localhost:8000';
 const BASE        = IS_GITHUB ? RAILWAY_URL : LOCAL_URL;
 
 // ── State ─────────────────────────────────────────────────────────────────────
+const slugOf = n => (n||'').toLowerCase().replace(/ /g,'-');
 let allData    = [];
 let activeTab  = 'all';
 let activeDirs = new Set();
@@ -729,7 +730,7 @@ async function fetchDataForDate(date) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();
     allData = (json.data || []).map(d => ({
-      ...d, avg_price: d.avg_price || (d.min_price + d.max_price) / 2,
+      ...d, slug: d.slug || slugOf(d.name_english), avg_price: d.avg_price || (d.min_price + d.max_price) / 2,
     }));
     const isToday = currentDateIndex === 0;
     const validCount = allData.filter(d => d.avg_price > 0).length;
@@ -750,7 +751,7 @@ async function fetchDataForDate(date) {
 
 function useFallback() {
   allData = FALLBACK_DATA.data.map(d => ({
-    ...d, avg_price: d.avg_price || (d.min_price + d.max_price) / 2,
+    ...d, slug: d.slug || slugOf(d.name_english), avg_price: d.avg_price || (d.min_price + d.max_price) / 2,
   }));
   document.getElementById('last-updated').textContent = `Embedded data · ${FALLBACK_DATA.date}`;
   renderAll();
@@ -929,7 +930,7 @@ function renderTable() {
       <td onclick="event.stopPropagation()" style="white-space:nowrap;text-align:right">
         <span class="fav-star ${_favs.has(d.slug)?'active':''}" onclick="toggleFav('${d.slug}',this)">⭐</span>
         &nbsp;
-        <button class="compare-btn ${_compareSet.has(d.slug)?'selected':''}" onclick="toggleCompare('${d.slug}','${d.name_english.replace(/'/g,"\'")}',this)">${_compareSet.has(d.slug)?'✓ Added':'+ Compare'}</button>
+        <button class="compare-btn ${_compareSet.has(d.slug)?'selected':''}" data-slug="${d.slug}" data-name="${d.name_english.replace(/"/g,'&quot;')}" onclick="toggleCompare(this.dataset.slug,this.dataset.name,this)">${_compareSet.has(d.slug)?'✓ Added':'+ Compare'}</button>
       </td>
     </tr>`;
 
@@ -1204,7 +1205,7 @@ document.querySelectorAll('.dir-pill').forEach(btn => {
 document.getElementById('sort-select').addEventListener('change', e => { sortKey = e.target.value; renderTable(); });
 document.getElementById('table-container').addEventListener('click', e => {
   const tr = e.target.closest('tr[data-slug], tr[data-name]');
-  if (tr && !e.target.closest('.fav-star') && !e.target.closest('.cmp-btn')) {
+  if (tr && !e.target.closest('.fav-star') && !e.target.closest('.compare-btn')) {
     const key = tr.dataset.slug || tr.dataset.name;
     if (key) openModal(key);
   }
@@ -1425,6 +1426,24 @@ function openCompareModal() {
   const colors = ['#00d68f','#3b9eff','#a78bfa'];
   const ctx = document.getElementById('compare-chart').getContext('2d');
   if (_compareChart) { _compareChart.destroy(); _compareChart = null; }
+  document.getElementById('compare-modal').classList.add('open');
+  Promise.all(items.map(d => fetch(`${BASE}/analytics/trends/${d.slug}?days=30`, {signal: AbortSignal.timeout(10000)})
+      .then(r => r.ok ? r.json() : null).catch(() => null)))
+    .then(res => {
+      if (!res.every(r => r && r.series && r.series.length > 2)) return;
+      const dates = [...new Set(res.flatMap(r => r.series.map(s => s.date)))].sort();
+      const ds = res.map((r, idx) => {
+        const m = new Map(r.series.map(s => [s.date, s.avg_price]));
+        return { label: items[idx].name_english, data: dates.map(x => m.has(x) ? m.get(x) : null),
+          borderColor: colors[idx], borderWidth:2, pointRadius:0, tension:0.3, spanGaps:true, fill:false };
+      });
+      if (_compareChart) { _compareChart.destroy(); _compareChart = null; }
+      _compareChart = new Chart(ctx, { type:'line', data:{ labels: dates.map(x => x.slice(5)), datasets: ds },
+        options: { responsive:true, maintainAspectRatio:false, interaction:{mode:'index',intersect:false},
+          plugins:{ legend:{ labels:{ color:'#8899aa', font:{size:12} } } },
+          scales:{ x:{ ticks:{ color:'#445566', maxTicksLimit:8 }, grid:{ color:'#1e2a35' } },
+                   y:{ ticks:{ color:'#445566', callback:v=>`Rs ${v}` }, grid:{ color:'#1e2a35' } } } } });
+    });
   const datasets = items.map((d, idx) => {
     const pct  = d.price_change_pct || 0;
     const prev = d.avg_price / (1 + pct/100);
